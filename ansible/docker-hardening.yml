@@ -1,0 +1,85 @@
+---
+- name: Harden Ubuntu Host & Docker Engine (CIS Benchmark)
+  hosts: all
+  become: true
+  vars:
+    docker_daemon_config:
+      icc: false
+      live-restore: true
+      no-new-privileges: true
+      userland-proxy: false
+      userns-remap: "default"
+      log-driver: "json-file"
+      log-opts:
+        max-size: "50m"
+        max-file: "3"
+      storage-driver: "overlay2"
+
+  tasks:
+    - name: Ensure /etc/docker directory exists
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy hardened Docker daemon.json
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: "{{ docker_daemon_config | to_nice_json }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart Docker
+
+    - name: Enforce kernel hardening sysctl parameters
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/99-dockervm-hardening.conf
+        reload: true
+      loop:
+        - { key: "kernel.kptr_restrict", value: "2" }
+        - { key: "kernel.dmesg_restrict", value: "1" }
+        - { key: "net.ipv4.tcp_syncookies", value: "1" }
+        - { key: "net.ipv4.conf.all.accept_redirects", value: "0" }
+
+    - name: Add Docker auditd watch rules (CIS 1.1.x)
+      ansible.builtin.copy:
+        dest: /etc/audit/rules.d/docker.rules
+        mode: "0640"
+        content: |
+          -w /usr/bin/dockerd -k docker
+          -w /var/lib/docker -k docker
+          -w /etc/docker -k docker
+          -w /lib/systemd/system/docker.service -k docker
+          -w /lib/systemd/system/docker.socket -k docker
+      notify: Restart Auditd
+
+    - name: Disable root SSH login and password authentication
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+        validate: "sshd -t -f %s"
+      loop:
+        - { regexp: "^#?PermitRootLogin", line: "PermitRootLogin no" }
+        - { regexp: "^#?PasswordAuthentication", line: "PasswordAuthentication no" }
+      notify: Restart SSH
+
+  handlers:
+    - name: Restart Docker
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+
+    - name: Restart Auditd
+      ansible.builtin.service:
+        name: auditd
+        state: restarted
+
+    - name: Restart SSH
+      ansible.builtin.service:
+        name: ssh
+        state: restarted

@@ -1,0 +1,46 @@
+name: DockerVM CI & Security Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-scan:
+    name: IaC Validation, Lint & Trivy Security Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck on audit scripts
+        uses: ludeeus/action-shellcheck@v2.0.0
+        with:
+          scandir: ./scripts
+
+      - name: Validate Docker Compose syntax
+        run: docker compose -f compose/docker-compose.yml config -q
+
+      - name: Setup Packer & validate HCL2 syntax
+        uses: hashicorp/setup-packer@main
+        with:
+          version: "1.11.2"
+
+      - name: Check Packer formatting & syntax
+        run: |
+          packer fmt -check packer/
+          packer validate -syntax-only packer/ubuntu-docker-host.pkr.hcl
+
+      - name: Run Aqua Trivy IaC & Config Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
